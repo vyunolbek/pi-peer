@@ -24,6 +24,9 @@ export interface PeerRecord {
   schemaVersion: 1;
   sessionId: string;
   name: string;
+  /** User-defined Pi session name (from session_info), if set. Optional so
+   * older peers without this field keep validating. */
+  sessionName?: string;
   cwd: string;
   workspaceId: string;
   paneId: string;
@@ -134,6 +137,7 @@ export function isPeerRecord(value: any): value is PeerRecord {
     && typeof value.terminalId === "string"
     && (value.tabId === undefined || typeof value.tabId === "string")
     && (value.registrationId === undefined || typeof value.registrationId === "string")
+    && (value.sessionName === undefined || typeof value.sessionName === "string")
     && typeof value.createdAt === "string";
 }
 
@@ -295,9 +299,18 @@ export function resolveTarget(records: PeerRecord[], target: string): PeerRecord
   const publicMatches = records.filter((record) => publicPeerId(record.sessionId) === target);
   if (publicMatches.length === 1) return publicMatches[0];
   if (publicMatches.length > 1) throw new Error(`Peer id is ambiguous: ${target}`);
+  // Tier 2: user-defined session name (exact match only). Takes precedence
+  // over the pet name: it is given explicitly by the human.
+  const sessionMatches = records.filter((record) => record.sessionName === target);
+  if (sessionMatches.length === 1) return sessionMatches[0];
+  if (sessionMatches.length > 1) {
+    throw new Error(`Peer session name is ambiguous: ${target} (matches ${sessionMatches.map((record) => publicPeerId(record.sessionId)).join(", ")})`);
+  }
   const exactName = records.filter((record) => record.name === target);
   if (exactName.length === 1) return exactName[0];
-  if (exactName.length > 1) throw new Error(`Peer name is ambiguous: ${target}`);
+  if (exactName.length > 1) {
+    throw new Error(`Peer name is ambiguous: ${target} (matches ${exactName.map((record) => publicPeerId(record.sessionId)).join(", ")})`);
+  }
   throw new Error(`Peer session not found: ${target}`);
 }
 
@@ -376,6 +389,12 @@ export function peerMessageTag(message: PeerMessage): string {
     message.message,
     "</peer_message>",
   ].join("\n");
+}
+
+/** Display label for a peer record: `Pet · "Session Name"` when a user
+ * session name is set, else just the pet name. */
+export function peerDisplayLabel(record: PeerRecord): string {
+  return record.sessionName ? `${record.name} · ${record.sessionName}` : record.name;
 }
 
 /**

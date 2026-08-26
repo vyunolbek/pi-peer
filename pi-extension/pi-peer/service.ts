@@ -33,6 +33,7 @@ import {
   loadRecords,
   newMessageId,
   nowIso,
+  peerDisplayLabel,
   peerMessageTag,
   pickPeerName,
   HEARTBEAT_INTERVAL_MS,
@@ -97,7 +98,7 @@ async function executeTalkTo(
     type: "peer_message",
     id: newMessageId(),
     from: runtime.record.sessionId,
-    fromName: runtime.record.name,
+    fromName: peerDisplayLabel(runtime.record),
     to: targetRecord.sessionId,
     message,
     createdAt: nowIso(),
@@ -106,7 +107,7 @@ async function executeTalkTo(
   return {
     content: [{
       type: "text",
-      text: `Message sent to ${targetRecord.name} (${publicPeerId(targetRecord.sessionId)}). A reply, if any, arrives later as a new <peer_message>.`,
+      text: `Message sent to ${peerDisplayLabel(targetRecord)} (${publicPeerId(targetRecord.sessionId)}). A reply, if any, arrives later as a new <peer_message>.`,
     }],
     details: { source: "talk_to", target: publicPeerId(targetRecord.sessionId), state: "sent" },
   };
@@ -138,7 +139,7 @@ async function executeTalkLatest(
     ? "Snapshot note: this excludes the peer's in-progress turn."
     : "";
   const content = [
-    `Peer: ${targetRecord.name} (${publicPeerId(targetRecord.sessionId)})`,
+    `Peer: ${peerDisplayLabel(targetRecord)} (${publicPeerId(targetRecord.sessionId)})`,
     `Peer status: ${peerStatus}`,
     snapshotNote,
     `Latest completed events (${events.length}):`,
@@ -332,6 +333,7 @@ export function registerTalkTools(
       schemaVersion: 1,
       sessionId,
       name,
+      sessionName: ctx.sessionManager?.getSessionName?.() || undefined,
       cwd: ctx.cwd,
       workspaceId: peer.workspaceId,
       paneId: peer.paneId,
@@ -366,7 +368,7 @@ export function registerTalkTools(
       const stale = labeledSurface;
       enqueueLabelOp(() => releaseSurface(stale));
     }
-    enqueueLabelOp(() => renameSurface(surface, record.name));
+    enqueueLabelOp(() => renameSurface(surface, peerDisplayLabel(record)));
     labeledSurface = surface;
     if (!interval) {
       interval = setInterval(() => {
@@ -392,12 +394,12 @@ export function registerTalkTools(
                   labeledSurface = { kind: "pane", id: currentRuntime.peer.paneId, workspaceId: currentRuntime.peer.workspaceId, socketPath: currentRuntime.peer.socketPath };
                   const next = labeledSurface;
                   enqueueLabelOp(() => releaseSurface(surface));
-                  enqueueLabelOp(() => renameSurface(next, currentRuntime.record.name));
+                  enqueueLabelOp(() => renameSurface(next, peerDisplayLabel(currentRuntime.record)));
                 } else if (surface.kind === "pane" && count === 1) {
                   labeledSurface = { kind: "tab", id: currentRuntime.peer.tabId!, workspaceId: currentRuntime.peer.workspaceId, socketPath: currentRuntime.peer.socketPath };
                   const next = labeledSurface;
                   enqueueLabelOp(() => releaseSurface(surface));
-                  enqueueLabelOp(() => renameSurface(next, currentRuntime.record.name));
+                  enqueueLabelOp(() => renameSurface(next, peerDisplayLabel(currentRuntime.record)));
                 }
               })
               .catch(() => {});
@@ -432,7 +434,7 @@ export function registerTalkTools(
       if (!current) throw new Error("pi-peer unavailable: session ended during bind");
       const peers = await liveRecords(current.root, current.record.workspaceId, current.peer.socketPath, getStatus, signal);
       const lines = peers.map(({ record, status }) => {
-        const base = `${publicPeerId(record.sessionId)}  ${record.name}  ${status}${record.sessionId === current.record.sessionId ? "  (current)" : ""}`;
+        const base = `${publicPeerId(record.sessionId)}  ${peerDisplayLabel(record)}  ${status}${record.sessionId === current.record.sessionId ? "  (current)" : ""}`;
         const queued = inboxCount(current.root, record.sessionId);
         return queued > 0 ? `${base}  (${queued} queued)` : base;
       });
@@ -503,6 +505,22 @@ export function registerTalkTools(
         console.error("pi-peer session bind failed", err);
       })
       .finally(() => { bindInProgress = false; });
+  });
+  pi.on("session_info_changed", (event, ctx) => {
+    // The user renamed this session (/name): propagate to the live
+    // registration (peers read it via talk_sessions / resolveTarget) and to
+    // the visible label surface, without waiting for the next bind.
+    if (!runtime) return;
+    const current = runtime;
+    const sessionName = ((event as { name?: string }).name ?? "").trim() || undefined;
+    if ((current.record.sessionName ?? undefined) === sessionName) return;
+    current.record = { ...current.record, sessionName };
+    writeAtomic(recordPath(current.root, current.record.sessionId), current.record);
+    const surface = labeledSurface;
+    if (surface) {
+      enqueueLabelOp(() => renameSurface(surface, peerDisplayLabel(current.record)));
+    }
+    ctx.ui?.setStatus("pi-peer", `${peerDisplayLabel(current.record)} · ${publicPeerId(current.record.sessionId)}`);
   });
   pi.on("agent_start", () => {
     // F1: a triggered turn has engaged; clear the pending latch and mark busy.
