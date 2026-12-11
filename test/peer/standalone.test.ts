@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, w
 import { join } from "node:path";
 
 import piPeerExtension from "../../pi-extension/pi-peer/index.ts";
-import { getTalkRootDir, HerdrUnavailableError, probePaneCountAsync, probeWorkspaceNameAsync } from "../../pi-extension/pi-peer/herdr.ts";
+import { getTalkRootDir, HerdrUnavailableError, probePaneCountAsync, probeWorkspaceNameAsync, isHerdrCoreTerminalId, __hcAgentStatusFromTest__ } from "../../pi-extension/pi-peer/herdr.ts";
 import { DEAD_SESSION_SWEEP_MS, inboxDir, nowIso, publicPeerId, recordPath, sessionDir, sweepDeadSessions } from "../../pi-extension/pi-peer/protocol.ts";
 import { safeKey } from "../../pi-extension/pi-peer/storage.ts";
 import { registerTalkTools } from "../../pi-extension/pi-peer/service.ts";
@@ -38,6 +38,31 @@ const noopPaneLabelDeps = {
 };
 
 describe("pi-peer outside Herdr", () => {
+  describe("herdr-core terminal ids", () => {
+    it("routes hc addresses (t7, t1m) to the core backend", () => {
+      assert.equal(isHerdrCoreTerminalId("t7"), true);
+      assert.equal(isHerdrCoreTerminalId("t1m"), true);
+    });
+
+    it("keeps TUI pane ids and tmux ids on the TUI path", () => {
+      assert.equal(isHerdrCoreTerminalId("w2M:p1"), false);
+      assert.equal(isHerdrCoreTerminalId("%3"), false);
+      assert.equal(isHerdrCoreTerminalId("anything-else"), false);
+    });
+  });
+
+  describe("herdr-core agent status mapping", () => {
+    it("maps hc status objects and strings to peer statuses", () => {
+      assert.equal(__hcAgentStatusFromTest__({ status: { app: "pi", state: "working" } }), "working");
+      assert.equal(__hcAgentStatusFromTest__({ status: { state: "idle" } }), "idle");
+      assert.equal(__hcAgentStatusFromTest__({ status: "blocked" }), "blocked");
+      assert.equal(__hcAgentStatusFromTest__({ status: "done" }), "done");
+      assert.equal(__hcAgentStatusFromTest__({ status: "error" }), "unknown");
+      assert.equal(__hcAgentStatusFromTest__({ status: null }), "unknown");
+      assert.equal(__hcAgentStatusFromTest__({}), "unknown");
+    });
+  });
+
   it("bind failure logs one quiet line, no stack; unexpected errors keep the stack", async () => {
     const captured: unknown[][] = [];
     const originalError = console.error;

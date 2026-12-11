@@ -32,6 +32,10 @@ export interface PeerRecord {
   paneId: string;
   terminalId: string;
   tabId?: string;
+  /** Which Herdr stack the peer runs on ("tui" — the terminal multiplexer,
+   * "core" — herdr-core behind the Herdr App). Optional so older records
+   * without this field keep validating; the status probe defaults to TUI. */
+  backend?: "tui" | "core";
   registrationId?: string;
   createdAt: string;
 }
@@ -359,6 +363,7 @@ export async function liveRecords(
         tabId: record.tabId,
         socketPath,
         workspaceId,
+        backend: record.backend,
       }, signal);
       result.push({ record, status });
     } catch {

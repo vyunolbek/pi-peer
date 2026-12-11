@@ -1,5 +1,5 @@
 import { promisify } from "node:util";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -26,6 +26,11 @@ export interface HerdrPeerContext {
   /** Panes in the owning tab, read at bind time. 1 means the tab bar is the
    * only visible name surface; >1 means pane labels are visible. */
   paneCount?: number;
+  /** Which Herdr stack the peer runs on: "tui" — the terminal multiplexer
+   * (HERDR_* env, `herdr` CLI), "core" — herdr-core behind the Herdr App
+   * (HC_* env, `hc` CLI). Absent on contexts built before the core backend
+   * existed; everything defaults to the TUI path then. */
+  backend?: "tui" | "core";
 }
 
 export type HerdrAgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
@@ -182,25 +187,135 @@ export async function probeWorkspaceNameAsync(
 /**
  * Establish the current peer's Herdr context. Requires Pi to run inside an
  * active Herdr pane (workspace identity originates from the pane metadata).
+ *
+ * Two stacks are supported:
+ *  - Herdr TUI: `HERDR_ENV=1` + `HERDR_PANE_ID`, workspace id from
+ *    `herdr pane get` pane metadata;
+ *  - herdr-core (Herdr App): `HC_TERMINAL_ID`, workspace id from the parent
+ *    terminal's `herdr.space` label (falling back to its parent terminal's —
+ *    hc-spawned children are hidden workers without their own space label).
  */
 export async function getCurrentHerdrPeerContextAsync(signal?: AbortSignal): Promise<HerdrPeerContext> {
-  if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) {
-    throw new HerdrUnavailableError();
+  if (process.env.HERDR_ENV === "1" && process.env.HERDR_PANE_ID) {
+    const socketPath = herdrSocketPath();
+    const pane = await getHerdrPaneAsync(process.env.HERDR_PANE_ID, socketPath, { signal });
+    if (!pane.workspace_id) throw new Error("Herdr pane get did not include workspace_id");
+    // Tab metadata is cosmetic (label surface selection only): a failed or
+    // malformed probe must degrade to `paneCount: undefined` (pane surface)
+    // rather than fail the bind — identity comes from pane/workspace, not this.
+    const paneCount = pane.tab_id ? await probePaneCountAsync(pane.tab_id, socketPath, { signal }) : undefined;
+    return {
+      paneId: process.env.HERDR_PANE_ID,
+      terminalId: pane.terminal_id,
+      tabId: pane.tab_id,
+      socketPath,
+      workspaceId: pane.workspace_id,
+      paneCount,
+      backend: "tui",
+    };
   }
-  const socketPath = herdrSocketPath();
-  const pane = await getHerdrPaneAsync(process.env.HERDR_PANE_ID, socketPath, { signal });
-  if (!pane.workspace_id) throw new Error("Herdr pane get did not include workspace_id");
-  // Tab metadata is cosmetic (label surface selection only): a failed or
-  // malformed probe must degrade to `paneCount: undefined` (pane surface)
-  // rather than fail the bind — identity comes from pane/workspace, not this.
-  const paneCount = pane.tab_id ? await probePaneCountAsync(pane.tab_id, socketPath, { signal }) : undefined;
+  if (isHerdrCoreAvailable()) return getHerdrCorePeerContextAsync();
+  throw new HerdrUnavailableError();
+}
+
+// ── herdr-core (Herdr App) backend ──
+
+const HC_TERMINAL_TIMEOUT_MS = 5_000;
+
+function isHerdrCoreAvailable(): boolean {
+  if (!process.env.HC_TERMINAL_ID) return false;
+  try {
+    execFileSync("sh", ["-c", "command -v hc"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** hc terminal addresses are `t` followed by alphanumerics (`t7`, `t1m`);
+ * TUI pane ids are `%3` or `<workspace>:<pane>` (`w2M:p1`). */
+export function isHerdrCoreTerminalId(id: string): boolean {
+  return /^t[0-9a-z]+$/.test(id);
+}
+
+async function hcRunAsync(args: string[], options: HerdrRunAsyncOptions = {}): Promise<string> {
+  const { stdout } = await execFileAsync("hc", args, {
+    encoding: "utf8",
+    signal: options.signal,
+    timeout: options.timeoutMs ?? HC_TERMINAL_TIMEOUT_MS,
+  });
+  return stdout;
+}
+
+interface HcTerminalInfo {
+  address?: string;
+  parent?: string;
+  state?: string;
+  status?: string | { app?: string; state?: string } | null;
+  labels?: Record<string, string>;
+  created_ms?: number;
+}
+
+async function getHcTerminalAsync(address: string, options: HerdrRunAsyncOptions = {}): Promise<HcTerminalInfo> {
+  const raw = await hcRunAsync(["get", address], options);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `hc get returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (parsed && typeof parsed === "object" && parsed.error) {
+    const message = typeof parsed.error.message === "string" ? parsed.error.message : JSON.stringify(parsed.error);
+    throw new Error(`hc get failed: ${message}`);
+  }
+  return parsed as HcTerminalInfo;
+}
+
+function hcAgentStatusFrom(info: HcTerminalInfo): HerdrAgentStatus {
+  const raw = typeof info.status === "object" && info.status !== null
+    ? info.status.state
+    : info.status;
+  return raw === "idle" || raw === "working" || raw === "blocked" || raw === "done"
+    ? raw
+    : "unknown";
+}
+
+export const __hcAgentStatusFromTest__ = hcAgentStatusFrom;
+
+/**
+ * Core-backend peer context: workspace identity from the terminal's
+ * `herdr.space` label (one-level parent fallback for hc-spawned children,
+ * which run without their own space label), tab from `herdr.tab`.
+ */
+async function getHerdrCorePeerContextAsync(): Promise<HerdrPeerContext> {
+  const address = process.env.HC_TERMINAL_ID!;
+  const info = await getHcTerminalAsync(address);
+  const labels = info.labels ?? {};
+  let workspaceId: string | undefined = labels["herdr.space"];
+  if (!workspaceId) {
+    if (info.parent) {
+      // hc-spawned child without a space label: inherit the parent's space.
+      try {
+        workspaceId = (await getHcTerminalAsync(info.parent)).labels?.["herdr.space"];
+      } catch {}
+    }
+    if (!workspaceId) {
+      throw new Error("hc terminal has no herdr.space label (workspace identity)");
+    }
+  }
   return {
-    paneId: process.env.HERDR_PANE_ID,
-    terminalId: pane.terminal_id,
-    tabId: pane.tab_id,
-    socketPath,
-    workspaceId: pane.workspace_id,
-    paneCount,
+    // No pane model at bind time for a hidden worker: the terminal address
+    // is the identity anchor the status probe re-reads.
+    paneId: address,
+    terminalId: address,
+    tabId: labels["herdr.tab"],
+    socketPath: process.env.HC_TERMINAL_SOCKET ?? "",
+    workspaceId,
+    // No paneCount probe: the core runtime always labels the terminal itself
+    // (`hc label where=`), which is the sidebar's name surface.
+    backend: "core",
   };
 }
 
@@ -212,6 +327,16 @@ export async function getHerdrPeerStatusAsync(
   peer: HerdrPeerContext,
   signal?: AbortSignal,
 ): Promise<HerdrAgentStatus> {
+  if (peer.backend === "core") {
+    const info = await getHcTerminalAsync(peer.terminalId, { signal });
+    if ((info.labels?.["herdr.space"] ?? undefined) !== peer.workspaceId) {
+      throw new Error("Herdr peer identity changed");
+    }
+    if (peer.tabId && (info.labels?.["herdr.tab"] ?? undefined) !== peer.tabId) {
+      throw new Error("Herdr peer identity changed");
+    }
+    return hcAgentStatusFrom(info);
+  }
   const current = await getHerdrPaneAsync(peer.paneId, peer.socketPath, { signal });
   if (current.workspace_id !== peer.workspaceId || current.tab_id !== peer.tabId || current.terminal_id !== peer.terminalId) {
     throw new Error("Herdr peer identity changed");
@@ -221,10 +346,16 @@ export async function getHerdrPeerStatusAsync(
 
 /**
  * Label a pane with a display name (cosmetic, best-effort).
- * `herdr pane rename` sets the pane `label` field without touching the
- * terminal's own title escape sequences. Errors must be swallowed by callers.
+ * On Herdr TUI, `herdr pane rename` sets the pane `label` field without
+ * touching the terminal's own title escape sequences. On herdr-core the
+ * analog is the terminal's `where` label (`hc label where=`) — the sidebar's
+ * name surface. Errors must be swallowed by callers.
  */
 export async function renamePaneAsync(paneId: string, label: string, signal?: AbortSignal): Promise<void> {
+  if (isHerdrCoreTerminalId(paneId)) {
+    await hcRunAsync(["label", paneId, `where=${label}`], { signal });
+    return;
+  }
   await herdrRunAsync(["pane", "rename", paneId, label], undefined, { signal });
 }
 
@@ -233,6 +364,11 @@ export async function renamePaneAsync(paneId: string, label: string, signal?: Ab
  * a dead pane does not keep advertising a peer name. Errors must be swallowed.
  */
 export async function clearPaneLabelAsync(paneId: string, signal?: AbortSignal): Promise<void> {
+  if (isHerdrCoreTerminalId(paneId)) {
+    // `key=` removes the label; the sidebar falls back to the folder.
+    await hcRunAsync(["label", paneId, "where="], { signal });
+    return;
+  }
   await herdrRunAsync(["pane", "rename", paneId, "--clear"], undefined, { signal });
 }
 

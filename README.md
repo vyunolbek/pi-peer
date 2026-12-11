@@ -43,8 +43,9 @@ A message is delivered to an **idle** receiver as a normal user message (trigger
 
 ## Requirements
 
-- [Pi coding agent](https://github.com/earendil-works/pi/blob/main/packages/coding-agent) running inside a Herdr pane.
-- `HERDR_ENV=1`, `HERDR_PANE_ID`, and `HERDR_SOCKET_PATH` set for each session — these provide session identity and the workspace socket.
+- [Pi coding agent](https://github.com/earendil-works/pi/blob/main/packages/coding-agent) running inside a Herdr pane (Herdr TUI) or a Herdr App pane (herdr-core).
+- Herdr TUI: `HERDR_ENV=1`, `HERDR_PANE_ID`, and `HERDR_SOCKET_PATH` set for each session — these provide session identity and the workspace socket.
+- Herdr App (herdr-core): `HC_TERMINAL_ID` set (plus the `hc` CLI) — workspace identity comes from the terminal's `herdr.space` label (with a one-level parent fallback for hc-spawned children), peer status via `hc get`, and the sidebar name via `hc label where=`.
 - Node 22.19+ for development (required by the Pi coding-agent SDK).
 
 ## Install

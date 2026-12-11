@@ -339,6 +339,7 @@ export function registerTalkTools(
       paneId: peer.paneId,
       terminalId: peer.terminalId,
       tabId: peer.tabId,
+      backend: peer.backend,
       registrationId: randomUUID(),
       createdAt: nowIso(),
     };
