@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { TalkLatestParams, TalkSessionsParams, TalkToParams } from "./schemas.ts";
 import {
   clearPaneLabelAsync,
+  getAgentConfigDir,
   getCurrentHerdrPeerContextAsync,
   getHerdrPeerStatusAsync,
   getTalkRootDir,
@@ -210,19 +211,31 @@ export function registerTalkTools(
   // Last label-surface re-check (splits/pane-closes between binds); 0 forces
   // a check on the first heartbeat tick after bind.
   let lastSurfaceCheckAt = 0;
+  // Herdr pane/tab labels are cosmetic and opt-out: a user may prefer the
+  // multiplexer's own names. Disable them with PI_PEER_NO_RENAME=1 or
+  // {"renamePanel": false} in <agent-dir>/pi-peer.json.
+  const surfaceLabelsEnabled = (): boolean => {
+    if (process.env.PI_PEER_NO_RENAME === "1") return false;
+    const config = readJson(join(getAgentConfigDir(), "pi-peer.json"));
+    return !(config && typeof config === "object" && config.renamePanel === false);
+  };
   const renameSurface = (surface: LabeledSurface, label: string) =>
-    surface.kind === "pane" ? renamePane(surface.id, label) : renameTab(surface.id, label);
+    !surfaceLabelsEnabled()
+      ? Promise.resolve()
+      : surface.kind === "pane" ? renamePane(surface.id, label) : renameTab(surface.id, label);
   // Releasing a surface: panes have a real clear (--clear); tabs do not, so
   // a tab is restored to its owning workspace's name. The workspace travels
   // with the surface object so a stale surface from a previous runtime is
   // never renamed with the NEW runtime's workspace id.
   const releaseSurface = (surface: LabeledSurface) =>
-    surface.kind === "pane"
-      ? clearPaneLabel(surface.id)
-      : // Prefer the workspace's display name (e.g. the folder name); fall
-        // back to the id — never a blank or another workspace's name.
-        probeWorkspaceName(surface.workspaceId, surface.socketPath)
-          .then((name) => renameTab(surface.id, name ?? surface.workspaceId));
+    !surfaceLabelsEnabled()
+      ? Promise.resolve()
+      : surface.kind === "pane"
+        ? clearPaneLabel(surface.id)
+        : // Prefer the workspace's display name (e.g. the folder name); fall
+          // back to the id — never a blank or another workspace's name.
+          probeWorkspaceName(surface.workspaceId, surface.socketPath)
+            .then((name) => renameTab(surface.id, name ?? surface.workspaceId));
   // Lifecycle generation: bumped on shutdown. A bind that was awaiting its
   // peer context when shutdown landed must not commit a runtime, write a
   // registration, or enqueue a pane rename — it belongs to a dead session.
@@ -387,7 +400,7 @@ export function registerTalkTools(
         if (Date.now() - lastSurfaceCheckAt >= surfaceCheckMs) {
           lastSurfaceCheckAt = Date.now();
           const surface = labeledSurface;
-          if (surface && currentRuntime.peer.tabId) {
+          if (surface && currentRuntime.peer.tabId && surfaceLabelsEnabled()) {
             void probePaneCount(currentRuntime.peer.tabId, currentRuntime.peer.socketPath)
               .then((count) => {
                 if (runtime !== currentRuntime || labeledSurface !== surface || count === undefined) return;

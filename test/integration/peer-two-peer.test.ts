@@ -7,6 +7,9 @@ import { registerTalkTools } from "../../pi-extension/pi-peer/service.ts";
 import { inboxDir, nowIso } from "../../pi-extension/pi-peer/protocol.ts";
 import { createTestDir } from "../peer/helpers.ts";
 
+// Keep tests independent of a developer's local <agent-dir>/pi-peer.json.
+process.env.PI_CODING_AGENT_DIR = "/nonexistent-pi-peer-test-agent";
+
 function waitUntil(predicate: () => boolean, message: string, timeoutMs = 4_000): Promise<void> {
   const started = Date.now();
   return new Promise((resolve, reject) => {

@@ -60,7 +60,7 @@ Or from GitHub:
 pi install git:github.com/sting8k/pi-peer
 ```
 
-Tools register automatically when a Pi session starts inside a Herdr pane. Set `PI_PEER_DISABLED=1` for sessions that must not appear as peers or receive requests, and `PI_CODING_AGENT_DIR` to override the agent directory (default `~/.pi/agent`).
+Tools register automatically when a Pi session starts inside a Herdr pane. Set `PI_PEER_DISABLED=1` for sessions that must not appear as peers or receive requests, and `PI_CODING_AGENT_DIR` to override the agent directory (default `~/.pi/agent`). To keep the peer tools without letting them rename the Herdr pane/tab, set `PI_PEER_NO_RENAME=1` or put `{"renamePanel": false}` in `<agent-dir>/pi-peer.json`.
 
 Migrating from the pi-roo extension, which used to bundle these tools: set `features.talk=false` in your pi-roo config, install pi-peer, then reload every Pi session. The storage namespace changed (`pi-roo/talk` → `pi-peer/talk`), so the cutover is a clean break with no dual-read migration.
 

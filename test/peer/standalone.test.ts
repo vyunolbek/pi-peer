@@ -10,6 +10,9 @@ import { safeKey } from "../../pi-extension/pi-peer/storage.ts";
 import { registerTalkTools } from "../../pi-extension/pi-peer/service.ts";
 import { createMockExtensionApi, createTestDir, restoreEnvVar, importSpecifiers } from "./helpers.ts";
 
+// Keep tests independent of a developer's local <agent-dir>/pi-peer.json.
+process.env.PI_CODING_AGENT_DIR = "/nonexistent-pi-peer-test-agent";
+
 function waitUntil(predicate: () => boolean, message: string, timeoutMs = 2_000): Promise<void> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -492,6 +495,72 @@ describe("pi-peer standalone runtime", () => {
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) handler({ type: "session_shutdown", reason: "quit" }, ctx);
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("PI_PEER_NO_RENAME=1 and renamePanel:false disable pane/tab label mutations", async () => {
+    const prevNoRename = process.env.PI_PEER_NO_RENAME;
+    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const runCase = async (label: string, envNoRename: boolean, configContent: string | null) => {
+      const root = createTestDir();
+      const handlers = new Map<string, Array<(...args: any[]) => any>>();
+      const tools = new Map<string, any>();
+      const ops: string[] = [];
+      const sessionId = `session-${label}`;
+      const ctx: any = {
+        cwd: `/work/${label}`,
+        sessionManager: {
+          getSessionId: () => sessionId,
+          getSessionFile: () => join(root, "transcripts", `${sessionId}.jsonl`),
+        },
+      };
+      const api: any = {
+        registerTool(tool: any) { tools.set(tool.name, tool); },
+        on(name: string, handler: (...args: any[]) => any) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
+        async sendUserMessage() {},
+      };
+      process.env.PI_CODING_AGENT_DIR = root;
+      if (envNoRename) process.env.PI_PEER_NO_RENAME = "1";
+      else delete process.env.PI_PEER_NO_RENAME;
+      if (configContent !== null) writeFileSync(join(root, "pi-peer.json"), configContent);
+      registerTalkTools(api, {
+        ...noopPaneLabelDeps,
+        getCurrentPeer: async () => ({
+          paneId: `pane-${label}`, terminalId: `terminal-${label}`, tabId: `tab-${label}`,
+          socketPath: "/tmp/herdr.sock", workspaceId: "workspace-1",
+        }),
+        getPeerStatus: async () => "idle",
+        renamePane: async (paneId: string, name: string) => { ops.push(`pane:${paneId}:${name}`); },
+        clearPaneLabel: async (paneId: string) => { ops.push(`clear:${paneId}`); },
+        renameTab: async (tabId: string, name: string) => { ops.push(`tab:${tabId}:${name}`); },
+        probeWorkspaceName: async () => "workspace-1",
+        rootDir: () => root,
+      });
+      try {
+        for (const handler of handlers.get("session_start") ?? []) handler({ type: "session_start", reason: "startup" }, ctx);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        await tools.get("talk_sessions").execute("s", {}, undefined, undefined, ctx);
+        for (const handler of handlers.get("session_info_changed") ?? []) {
+          handler({ type: "session_info_changed", name: "renamed" }, ctx);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.deepEqual(ops, [], `${label}: no surface rename or clear`);
+        for (const handler of handlers.get("session_shutdown") ?? []) handler({ type: "session_shutdown", reason: "quit" }, ctx);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.deepEqual(ops, [], `${label}: shutdown also leaves the surface untouched`);
+      } finally {
+        for (const handler of handlers.get("session_shutdown") ?? []) handler({ type: "session_shutdown", reason: "quit" }, ctx);
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    try {
+      await runCase("env", true, null);
+      await runCase("config", false, JSON.stringify({ renamePanel: false }));
+    } finally {
+      restoreEnvVar("PI_PEER_NO_RENAME", prevNoRename);
+      restoreEnvVar("PI_CODING_AGENT_DIR", prevAgentDir);
     }
   });
 
